@@ -58,16 +58,27 @@ jobs:
           kubectl -n dockline wait pod/tracking-client --for=condition=Ready --timeout=180s
           kubectl -n dockline exec tracking-client -- python -c 'import urllib.request,json; assert json.load(urllib.request.urlopen("http://tracking/track",timeout=5))["parcel"]=="DEMO-001"'
           kubectl -n dockline get pods -o wide
-          echo 'PASS: cross-worker service request'
+          target=$(kubectl -n dockline get pod -l app=dockline-tracking --field-selector spec.nodeName=book54-worker -o json | python3 -c 'import json,sys; print(next(p["status"]["podIP"] for p in json.load(sys.stdin)["items"] if not p["metadata"].get("deletionTimestamp") and p["status"]["phase"]=="Running"))')
+          kubectl -n dockline exec tracking-client -- python -c 'import urllib.request,json,sys; assert json.load(urllib.request.urlopen("http://"+sys.argv[1]+":8080/track",timeout=5))["parcel"]=="DEMO-001"' "$target"
+          echo 'PASS: cross-worker service and direct remote Pod request'
           kubectl apply -f labs/operations/isolation.yaml
           kubectl -n dockline wait pod/isolated-tracking pod/permitted-client pod/comparison-client --for=condition=Ready --timeout=180s
+          kubectl -n dockline get endpointslices -l kubernetes.io/service-name=isolated-tracking -o yaml
           for client in permitted-client comparison-client; do
-            kubectl -n dockline exec "$client" -- python -c 'import urllib.request; assert urllib.request.urlopen("http://isolated-tracking/track",timeout=5).status==200'
+            ok=0
+            for attempt in $(seq 1 15); do
+              if kubectl -n dockline exec "$client" -- python -c 'import urllib.request; assert urllib.request.urlopen("http://isolated-tracking/track",timeout=5).status==200'; then ok=1; break; fi
+              sleep 2
+            done
+            test "$ok" = 1
           done
           kubectl apply -f labs/operations/network-policy.yaml
-          sleep 10
+          sleep 15
           kubectl -n dockline exec permitted-client -- python -c 'import urllib.request; assert urllib.request.urlopen("http://isolated-tracking/track",timeout=5).status==200'
-          kubectl -n dockline exec comparison-client -- python -c 'import socket,sys; s=socket.socket(); s.settimeout(4); result=s.connect_ex((socket.gethostbyname("isolated-tracking"),80)); print(result); assert result!=0'
+          for attempt in 1 2 3; do
+            kubectl -n dockline exec comparison-client -- python -c 'import socket; s=socket.socket(); s.settimeout(4); result=s.connect_ex((socket.gethostbyname("isolated-tracking"),80)); print(result); assert result!=0'
+          done
+          kubectl -n dockline exec permitted-client -- python -c 'import urllib.request; assert urllib.request.urlopen("http://isolated-tracking/track",timeout=5).status==200'
           echo 'PASS: baseline allowed both, policy allowed permitted and blocked comparison client'
       - name: Capstone PVC backup and restore
         if: matrix.suite == 'recovery'
