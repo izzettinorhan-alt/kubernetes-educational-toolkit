@@ -1,0 +1,60 @@
+name: Verify source tree and container lab
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  source:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compare all original archive files with tracked files
+        run: |
+          python3 - <<'PY'
+          import hashlib, pathlib, zipfile, subprocess
+          p = pathlib.Path('OEL_Kubernetes_Educational_Toolkit_v0.1.0.zip')
+          assert hashlib.sha256(p.read_bytes()).hexdigest() == 'e11149ef15890e04b4ee3fb903db22bc460e8cac3f975ebe77d8f7e77291697a'
+          tracked = set(subprocess.check_output(['git','ls-files'], text=True).splitlines())
+          with zipfile.ZipFile(p) as z:
+              assert z.testzip() is None
+              expected = set()
+              for i in z.infolist():
+                  if i.is_dir(): continue
+                  n = i.filename.removeprefix('kubernetes-educational-toolkit/')
+                  assert n in tracked and pathlib.Path(n).read_bytes() == z.read(i), n
+                  expected.add(n)
+              assert len(expected) == 73, len(expected)
+              assert {n for n in tracked if n.startswith(('toolkit/','labs/'))} == {n for n in expected if n.startswith(('toolkit/','labs/'))}
+              print('PASS: all 73 original files match archive byte-for-byte')
+          PY
+      - name: Run complete Python suite
+        working-directory: toolkit
+        run: python3 -m unittest -v
+  containers:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build both educational images from resolved base digest
+        run: |
+          docker pull python:3.12-slim
+          base=$(docker image inspect python:3.12-slim --format '{{index .RepoDigests 0}}')
+          echo "Resolved base: $base"
+          docker build --build-arg PYTHON_BASE="$base" -t dockline-lab:v0.03 -f toolkit/Dockerfile toolkit
+          docker build --build-arg PYTHON_BASE="$base" -t dockline-capstone:v0.10 -f toolkit/Dockerfile.capstone toolkit
+          docker image inspect dockline-lab:v0.03 dockline-capstone:v0.10 --format '{{.Id}} {{.Config.User}}'
+      - name: Disposable worker cluster rollout
+        run: |
+          kind version
+          kubectl version --client
+          kind create cluster --name oel-book54-ci --wait 120s
+          kind load docker-image dockline-lab:v0.03 --name oel-book54-ci
+          kubectl --context kind-oel-book54-ci create namespace dockline
+          kubectl --context kind-oel-book54-ci apply -f labs/workloads/deployment.yaml
+          kubectl --context kind-oel-book54-ci -n dockline rollout status deployment/tracking --timeout=180s
+          kubectl --context kind-oel-book54-ci -n dockline get pods -o wide
+          kubectl --context kind-oel-book54-ci -n dockline exec deployment/tracking -- python -c "import urllib.request; r=urllib.request.urlopen('http://127.0.0.1:8080/ready',timeout=10); assert r.status==200; print(r.read())"
+      - name: Clean up disposable cluster
+        if: always()
+        run: kind delete cluster --name oel-book54-ci
