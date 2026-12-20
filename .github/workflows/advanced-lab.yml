@@ -1,0 +1,159 @@
+name: Advanced educational cluster validation
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/advanced-lab.yml'
+permissions:
+  contents: read
+jobs:
+  lab:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [network, recovery, gateway, metrics]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build and provision disposable cluster
+        env:
+          SUITE: ${{ matrix.suite }}
+        run: |
+          set -euxo pipefail
+          curl -fsSL https://github.com/kubernetes-sigs/kind/releases/download/v0.33.0/kind-linux-amd64 -o /tmp/kind
+          sudo install -m 0755 /tmp/kind /usr/local/bin/kind
+          cat > /tmp/kind.yaml <<'EOF'
+          kind: Cluster
+          apiVersion: kind.x-k8s.io/v1alpha4
+          nodes:
+          - role: control-plane
+          - role: worker
+          - role: worker
+          EOF
+          if [ "$SUITE" = network ]; then
+            printf '\nnetworking:\n  disableDefaultCNI: true\n  podSubnet: 192.168.0.0/16\n' >> /tmp/kind.yaml
+            kind create cluster --name book54 --image kindest/node:v1.34.0 --config /tmp/kind.yaml
+            kubectl create -f https://raw.githubusercontent.com/projectcalico/calico/v3.33.1/manifests/calico.yaml
+          else
+            kind create cluster --name book54 --image kindest/node:v1.34.0 --config /tmp/kind.yaml --wait 180s
+          fi
+          kubectl wait node --all --for=condition=Ready --timeout=300s
+          kubectl get nodes -o wide
+          test "$(kubectl get nodes -l '!node-role.kubernetes.io/control-plane' --no-headers | wc -l)" -eq 2
+          docker build --build-arg PYTHON_BASE=python@sha256:d348349087e79cfc52b4a3eda389c62ff9cee8f71f01cafb9e0f4e3e7eb70c14 -t dockline-lab:v0.03 -f toolkit/Dockerfile toolkit
+          docker build --build-arg PYTHON_BASE=python@sha256:d348349087e79cfc52b4a3eda389c62ff9cee8f71f01cafb9e0f4e3e7eb70c14 -t dockline-capstone:v0.10 -f toolkit/Dockerfile.capstone toolkit
+          kind load docker-image --name book54 dockline-lab:v0.03 dockline-capstone:v0.10
+          kubectl create namespace dockline
+          kubectl apply -f labs/workloads/deployment.yaml -f labs/connectivity/service.yaml
+          kubectl -n dockline rollout status deploy/tracking --timeout=180s
+          echo 'PASS: two Ready worker nodes and tracking rollout'
+      - name: Cross-node traffic and NetworkPolicy enforcement
+        if: matrix.suite == 'network'
+        run: |
+          set -euxo pipefail
+          kubectl -n dockline patch deploy tracking --type=merge -p '{"spec":{"template":{"spec":{"nodeSelector":{"kubernetes.io/hostname":"book54-worker"}}}}}'
+          kubectl -n dockline rollout status deploy/tracking --timeout=180s
+          kubectl create --dry-run=client -f labs/connectivity/client.yaml -o json | python3 -c 'import json,sys; d=json.load(sys.stdin); d["spec"]["nodeName"]="book54-worker2"; print(json.dumps(d))' | kubectl apply -f -
+          kubectl -n dockline wait pod/tracking-client --for=condition=Ready --timeout=180s
+          kubectl -n dockline exec tracking-client -- python -c 'import urllib.request,json; assert json.load(urllib.request.urlopen("http://tracking/track",timeout=5))["parcel"]=="DEMO-001"'
+          kubectl -n dockline get pods -o wide
+          echo 'PASS: cross-worker service request'
+          kubectl apply -f labs/operations/isolation.yaml
+          kubectl -n dockline wait pod/isolated-tracking pod/permitted-client pod/comparison-client --for=condition=Ready --timeout=180s
+          for client in permitted-client comparison-client; do
+            kubectl -n dockline exec "$client" -- python -c 'import urllib.request; assert urllib.request.urlopen("http://isolated-tracking/track",timeout=5).status==200'
+          done
+          kubectl apply -f labs/operations/network-policy.yaml
+          sleep 10
+          kubectl -n dockline exec permitted-client -- python -c 'import urllib.request; assert urllib.request.urlopen("http://isolated-tracking/track",timeout=5).status==200'
+          kubectl -n dockline exec comparison-client -- python -c 'import socket,sys; s=socket.socket(); s.settimeout(4); result=s.connect_ex((socket.gethostbyname("isolated-tracking"),80)); print(result); assert result!=0'
+          echo 'PASS: baseline allowed both, policy allowed permitted and blocked comparison client'
+      - name: Capstone PVC backup and restore
+        if: matrix.suite == 'recovery'
+        run: |
+          set -euxo pipefail
+          kubectl apply -f labs/capstone/source-pvc.yaml -f labs/capstone/restore-pvc.yaml -f labs/capstone/source-deployment.yaml -f labs/capstone/restore-deployment.yaml -f labs/capstone/source-service.yaml -f labs/capstone/restore-service.yaml
+          kubectl -n dockline wait pod -l app.kubernetes.io/name=capstone-source --for=jsonpath='{.status.phase}'=Running --timeout=180s
+          kubectl -n dockline wait pod -l app.kubernetes.io/name=capstone-restore --for=jsonpath='{.status.phase}'=Running --timeout=180s
+          kubectl -n dockline get pvc,pod -o wide
+          kubectl -n dockline exec deploy/capstone-source -- python /app/cluster_capstone.py seed
+          kubectl -n dockline rollout status deploy/capstone-source --timeout=120s
+          kubectl -n dockline exec deploy/capstone-source -- python /app/cluster_capstone.py export > /tmp/snapshot.db
+          digest=$(sha256sum /tmp/snapshot.db | cut -d' ' -f1)
+          kubectl -n dockline exec -i deploy/capstone-restore -- python /app/cluster_capstone.py restore "$digest" < /tmp/snapshot.db
+          kubectl -n dockline rollout status deploy/capstone-restore --timeout=120s
+          kubectl -n dockline exec deploy/capstone-source -- python /app/cluster_capstone.py advance
+          kubectl -n dockline rollout restart deploy/capstone-restore
+          kubectl -n dockline rollout status deploy/capstone-restore --timeout=180s
+          kubectl apply -f labs/connectivity/client.yaml
+          kubectl -n dockline wait pod/tracking-client --for=condition=Ready --timeout=120s
+          kubectl -n dockline exec tracking-client -- python -c 'import urllib.request,json; get=lambda n:json.load(urllib.request.urlopen("http://"+n+"/track",timeout=5)); a=get("capstone-source"); b=get("capstone-restore"); print(a,b); assert a["parcel"]==b["parcel"]=="DEMO-001" and a!=b and a["status"]=="delivered"'
+          echo 'PASS: capstone snapshot integrity, separate claim, restart persistence and divergence'
+      - name: Gateway HTTPRoute actual request
+        if: matrix.suite == 'gateway'
+        run: |
+          set -euxo pipefail
+          helm install eg oci://docker.io/envoyproxy/gateway-helm --version v1.5.9 -n envoy-gateway-system --create-namespace --wait --timeout 5m
+          kubectl wait --timeout=300s -n envoy-gateway-system deployment/envoy-gateway --for=condition=Available
+          cat <<'EOF' | kubectl apply -f -
+          apiVersion: gateway.networking.k8s.io/v1
+          kind: GatewayClass
+          metadata:
+            name: oel-envoy
+          spec:
+            controllerName: gateway.envoyproxy.io/gatewayclass-controller
+          ---
+          apiVersion: gateway.networking.k8s.io/v1
+          kind: Gateway
+          metadata:
+            name: lab-gateway
+            namespace: dockline
+          spec:
+            gatewayClassName: oel-envoy
+            listeners:
+            - name: http
+              protocol: HTTP
+              port: 80
+          EOF
+          kubectl apply -f labs/connectivity/httproute.yaml
+          for i in $(seq 1 60); do
+            svc=$(kubectl -n envoy-gateway-system get svc -l gateway.envoyproxy.io/owning-gateway-namespace=dockline,gateway.envoyproxy.io/owning-gateway-name=lab-gateway -o jsonpath='{.items[0].metadata.name}' 2>/dev/null || true)
+            [ -n "$svc" ] && break
+            sleep 5
+          done
+          test -n "$svc"
+          kubectl -n envoy-gateway-system wait pod -l gateway.envoyproxy.io/owning-gateway-name=lab-gateway --for=condition=Ready --timeout=180s
+          kubectl -n envoy-gateway-system port-forward service/"$svc" 8888:80 >/tmp/gateway.log 2>&1 &
+          for i in $(seq 1 30); do
+            if curl -fsS -H 'Host: tracking.example.test' http://127.0.0.1:8888/track > /tmp/result.json; then break; fi
+            sleep 2
+          done
+          python3 -c 'import json; d=json.load(open("/tmp/result.json")); print(d); assert d["parcel"]=="DEMO-001"'
+          kubectl -n dockline get httproute tracking-route -o yaml
+          echo 'PASS: Gateway dataplane HTTPRoute forwards actual HTTP request'
+      - name: Metrics API and HPA observation
+        if: matrix.suite == 'metrics'
+        run: |
+          set -euxo pipefail
+          kubectl apply -f https://github.com/kubernetes-sigs/metrics-server/releases/download/v0.8.0/components.yaml
+          # Disposable kind only: test kubelet self-signed serving certificates.
+          kubectl -n kube-system patch deploy metrics-server --type=json -p='[{"op":"add","path":"/spec/template/spec/containers/0/args/-","value":"--kubelet-insecure-tls"}]'
+          kubectl -n kube-system rollout status deploy/metrics-server --timeout=180s
+          kubectl apply -f labs/elasticity/resources.yaml -f labs/elasticity/hpa.yaml -f labs/elasticity/pdb.yaml
+          kubectl -n dockline rollout status deploy/tracking-elastic --timeout=180s
+          for i in $(seq 1 40); do
+            if kubectl top nodes && kubectl -n dockline top pods; then break; fi
+            sleep 5
+          done
+          kubectl top nodes
+          kubectl -n dockline top pods
+          kubectl -n dockline wait hpa/tracking-elastic --for=condition=ScalingActive --timeout=240s
+          kubectl -n dockline get hpa,pdb
+          echo 'PASS: resource metrics observed and HPA ScalingActive'
+      - name: Diagnose and clean disposable cluster
+        if: always()
+        run: |
+          kubectl get nodes,pods -A -o wide || true
+          kubectl -n dockline get events --sort-by=.lastTimestamp || true
+          kind delete cluster --name book54
