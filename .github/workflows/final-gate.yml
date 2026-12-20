@@ -29,7 +29,7 @@ jobs:
           nodes:
           - role: control-plane
           EOF
-          if [ "$SUITE" = ha ]; then printf '%s\n' '- role: control-plane' '- role: control-plane' '- role: worker' >> /tmp/kind.yaml; fi
+          if [ "$SUITE" = ha ]; then printf '%s\n' '- role: control-plane' '- role: control-plane' '- role: worker' '- role: worker' >> /tmp/kind.yaml; fi
           if [ "$SUITE" = hpa ]; then printf '%s\n' '- role: worker' '- role: worker' >> /tmp/kind.yaml; fi
           kind create cluster --name oel-final --image kindest/node:v1.34.0 --config /tmp/kind.yaml --wait 240s
           kubectl wait node --all --for=condition=Ready --timeout=240s
@@ -42,8 +42,24 @@ jobs:
         run: |
           set -euxo pipefail
           test "$(kubectl get nodes -l node-role.kubernetes.io/control-plane --no-headers | wc -l)" -eq 3
+          # Keep DNS replicas on separate worker failure domains for this single-host lab.
+          kubectl label node oel-final-worker oel-final-worker2 oel-lab-dns=true
+          kubectl -n kube-system patch deployment coredns --type=merge -p='{"spec":{"replicas":2,"strategy":{"type":"RollingUpdate","rollingUpdate":{"maxSurge":0,"maxUnavailable":1}},"template":{"spec":{"nodeSelector":{"oel-lab-dns":"true"},"affinity":{"podAntiAffinity":{"requiredDuringSchedulingIgnoredDuringExecution":[{"labelSelector":{"matchLabels":{"k8s-app":"kube-dns"}},"topologyKey":"kubernetes.io/hostname"}]}}}}}}'
+          kubectl -n kube-system rollout status deployment/coredns --timeout=180s
+          kubectl -n kube-system get pods -l k8s-app=kube-dns -o wide
           kubectl apply -f labs/workloads/deployment.yaml -f labs/connectivity/service.yaml
           kubectl -n dockline rollout status deploy/tracking --timeout=180s
+          kubectl apply -f labs/connectivity/client.yaml
+          kubectl -n dockline wait pod/tracking-client --for=condition=Ready --timeout=120s
+          probe_http() {
+            local ok=0
+            for i in $(seq 1 24); do
+              if kubectl --request-timeout=12s -n dockline exec tracking-client -- python -c 'import json,socket,urllib.request; print("DNS",socket.gethostbyname("tracking")); assert json.load(urllib.request.urlopen("http://tracking/track",timeout=5))["parcel"]=="DEMO-001"; print("HTTP_OK")'; then ok=1; break; fi
+              sleep 5
+            done
+            test "$ok" = 1
+          }
+          probe_http
           kubectl -n dockline create configmap before-failure --from-literal=marker=before
           leader=$(kubectl -n kube-system get lease kube-controller-manager -o jsonpath='{.spec.holderIdentity}')
           failed_node=${leader%%_*}
@@ -71,12 +87,14 @@ jobs:
           kubectl -n dockline scale deployment tracking --replicas=4
           kubectl -n dockline rollout status deployment/tracking --timeout=180s
           test "$(kubectl -n dockline get deploy tracking -o jsonpath='{.status.readyReplicas}')" = 4
-          kubectl apply -f labs/connectivity/client.yaml
-          kubectl -n dockline wait pod/tracking-client --for=condition=Ready --timeout=120s
-          kubectl -n dockline exec tracking-client -- python -c 'import json,urllib.request; assert json.load(urllib.request.urlopen("http://tracking/track",timeout=10))["parcel"]=="DEMO-001"'
+          # The same client must resolve service DNS and receive the correct payload during outage.
+          test "$(docker inspect -f '{{.State.Running}}' "$failed_node")" = false
+          probe_http
+          test "$(docker inspect -f '{{.State.Running}}' "$failed_node")" = false
           docker start "$failed_node"
           kubectl wait node/"$failed_node" --for=condition=Ready --timeout=240s
           test "$(kubectl -n dockline get configmap during-failure -o jsonpath='{.data.marker}')" = during
+          probe_http
           kubectl get nodes -o wide
           echo 'PASS: three control planes, leader outage, API read/write, leader change, replacement capacity, HTTP and recovery'
       - name: Actual HTTP demand and HPA scale up then down
