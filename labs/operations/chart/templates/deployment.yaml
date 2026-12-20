@@ -1,0 +1,29 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ .Release.Name }}-tracking
+  namespace: {{ .Release.Namespace }}
+spec:
+  replicas: {{ .Values.replicaCount }}
+  selector:
+    matchLabels:
+      app.kubernetes.io/instance: {{ .Release.Name | quote }}
+      app.kubernetes.io/name: dockline-tracking
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/instance: {{ .Release.Name | quote }}
+        app.kubernetes.io/name: dockline-tracking
+    spec:
+      automountServiceAccountToken: false
+      containers:
+        - name: tracking
+          image: {{ .Values.image | quote }}
+          imagePullPolicy: Never
+          env:
+            - name: MODE
+              value: {{ .Values.mode | quote }}
+          readinessProbe:
+            httpGet:
+              path: /ready
+              port: 8080

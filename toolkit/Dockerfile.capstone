@@ -1,0 +1,8 @@
+ARG PYTHON_BASE
+FROM ${PYTHON_BASE}
+WORKDIR /app
+COPY backup_lab.py capstone.py release_gate.py cluster_capstone.py /app/
+ENV PYTHONDONTWRITEBYTECODE=1
+USER 10001:10001
+EXPOSE 8080
+CMD ["python", "/app/cluster_capstone.py", "serve", "--host", "0.0.0.0"]

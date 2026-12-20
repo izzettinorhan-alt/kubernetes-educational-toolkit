@@ -1,0 +1,39 @@
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: parcel-reader
+  namespace: dockline
+automountServiceAccountToken: false
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: parcel-settings-reader
+  namespace: dockline
+rules:
+  - apiGroups: [""]
+    resources: ["configmaps"]
+    resourceNames: ["parcel-settings-rbac"]
+    verbs: ["get"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: parcel-settings-reader
+  namespace: dockline
+subjects:
+  - kind: ServiceAccount
+    name: parcel-reader
+    namespace: dockline
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: parcel-settings-reader
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: parcel-settings-rbac
+  namespace: dockline
+data:
+  mode: normal

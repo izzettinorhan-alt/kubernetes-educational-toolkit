@@ -1,0 +1,23 @@
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: parcel-check-scheduled
+  namespace: dockline
+spec:
+  schedule: "*/5 * * * *"
+  timeZone: Etc/UTC
+  suspend: true
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 1
+  failedJobsHistoryLimit: 1
+  jobTemplate:
+    spec:
+      backoffLimit: 2
+      template:
+        spec:
+          restartPolicy: Never
+          containers:
+            - name: check
+              image: dockline-lab:v0.03
+              imagePullPolicy: Never
+              command: ["python", "-c", "print('DEMO-001 checked')"]

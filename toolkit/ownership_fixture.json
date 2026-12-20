@@ -1,0 +1,7 @@
+[
+  {"kind":"Deployment","metadata":{"uid":"d1","name":"tracking","labels":{"app":"dockline"}}},
+  {"kind":"ReplicaSet","metadata":{"uid":"r1","name":"tracking-example","labels":{"app":"dockline"},"ownerReferences":[{"uid":"d1","kind":"Deployment","name":"tracking","apiVersion":"apps/v1"}]}},
+  {"kind":"Pod","metadata":{"uid":"p1","name":"tracking-example-a","labels":{"app":"dockline"},"ownerReferences":[{"uid":"r1","kind":"ReplicaSet","name":"tracking-example","apiVersion":"apps/v1"}]}},
+  {"kind":"Pod","metadata":{"uid":"p2","name":"tracking-example-b","labels":{"app":"dockline"},"ownerReferences":[{"uid":"r1","kind":"ReplicaSet","name":"tracking-example","apiVersion":"apps/v1"}]}},
+  {"kind":"Service","metadata":{"uid":"s1","name":"tracking","labels":{"app":"dockline"}},"spec":{"selector":{"app":"dockline"}}}
+]

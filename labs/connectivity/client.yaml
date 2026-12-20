@@ -1,0 +1,12 @@
+apiVersion: v1
+kind: Pod
+metadata:
+  name: tracking-client
+  namespace: dockline
+spec:
+  restartPolicy: Never
+  containers:
+    - name: client
+      image: dockline-lab:v0.03
+      imagePullPolicy: Never
+      command: ["python", "-c", "import time; time.sleep(1800)"]

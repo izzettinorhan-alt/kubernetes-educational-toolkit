@@ -1,0 +1,5 @@
+{
+  "note": "Synthetic illustrative digest, not a built image reference",
+  "test": {"digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "replicas": 1, "mode": "normal"},
+  "candidate": {"digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "replicas": 3, "mode": "normal"}
+}

@@ -1,0 +1,7 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: tracking-settings
+  namespace: dockline
+data:
+  displayMode: "summary"

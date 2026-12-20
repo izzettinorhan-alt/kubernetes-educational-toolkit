@@ -1,0 +1,47 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: tracking
+  namespace: dockline
+spec:
+  replicas: 3
+  selector:
+    matchLabels:
+      app: dockline-tracking
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 0
+      maxSurge: 1
+  minReadySeconds: 5
+  progressDeadlineSeconds: 120
+  template:
+    metadata:
+      labels:
+        app: dockline-tracking
+    spec:
+      containers:
+        - name: tracking
+          image: dockline-lab:v0.03
+          imagePullPolicy: Never
+          ports:
+            - containerPort: 8080
+          env:
+            - name: MODE
+              value: normal
+          readinessProbe:
+            httpGet:
+              path: /ready
+              port: 8080
+            periodSeconds: 2
+          livenessProbe:
+            httpGet:
+              path: /live
+              port: 8080
+            periodSeconds: 10
+          startupProbe:
+            httpGet:
+              path: /startup
+              port: 8080
+            failureThreshold: 15
+            periodSeconds: 2

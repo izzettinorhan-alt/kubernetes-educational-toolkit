@@ -1,0 +1,24 @@
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: node-observer
+  namespace: dockline
+spec:
+  selector:
+    matchLabels:
+      app: dockline-observer
+  template:
+    metadata:
+      labels:
+        app: dockline-observer
+    spec:
+      containers:
+        - name: observer
+          image: dockline-lab:v0.03
+          imagePullPolicy: Never
+          env:
+            - name: NODE_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: spec.nodeName
+          command: ["python", "-u", "-c", "import os,time; print(os.environ['NODE_NAME']); time.sleep(86400)"]

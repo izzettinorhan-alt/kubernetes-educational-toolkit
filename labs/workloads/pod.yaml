@@ -1,0 +1,12 @@
+apiVersion: v1
+kind: Pod
+metadata:
+  name: tracking-once
+  namespace: dockline
+spec:
+  restartPolicy: Never
+  containers:
+    - name: task
+      image: dockline-lab:v0.03
+      imagePullPolicy: Never
+      command: ["python", "-c", "print('parcel event checked')"]

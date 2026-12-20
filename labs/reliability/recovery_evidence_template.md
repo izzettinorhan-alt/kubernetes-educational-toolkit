@@ -1,0 +1,11 @@
+# Recovery drill record
+- Scope, environment and authorization:
+- Failure model, RPO and RTO objectives:
+- Artifact identifier, checksum, creation time and source watermark:
+- Recovery target (separate from production):
+- Restore start/end UTC and monotonic duration, where applicable:
+- Database integrity and expected semantic checks:
+- Infrastructure, dependencies, routing and client verification:
+- Observed restored watermark and service recovery time:
+- Result per objective (PASS/FAIL/OPEN with evidence):
+- Cleanup and follow-up:

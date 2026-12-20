@@ -1,0 +1,21 @@
+apiVersion: v1
+kind: Pod
+metadata:
+  name: parcel-storage
+  namespace: dockline
+spec:
+  restartPolicy: Never
+  securityContext:
+    fsGroup: 10001
+  containers:
+    - name: storage
+      image: dockline-lab:v0.03
+      imagePullPolicy: Never
+      command: ["python", "-c", "import time; time.sleep(1800)"]
+      volumeMounts:
+        - name: data
+          mountPath: /data
+  volumes:
+    - name: data
+      persistentVolumeClaim:
+        claimName: parcel-lab-data

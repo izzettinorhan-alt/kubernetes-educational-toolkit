@@ -1,0 +1,18 @@
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: isolated-tracking-ingress
+  namespace: dockline
+spec:
+  podSelector:
+    matchLabels:
+      app: dockline-isolated
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              access: training-permitted
+      ports:
+        - protocol: TCP
+          port: 8080

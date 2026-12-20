@@ -1,0 +1,11 @@
+{
+  "kind": "EndpointSliceList",
+  "items": [
+    {"endpoints": [
+      {"addresses": ["192.0.2.10"], "conditions": {"ready": true}},
+      {"addresses": ["192.0.2.11"], "conditions": {"ready": false}},
+      {"addresses": ["192.0.2.12"], "conditions": {"ready": false, "terminating": true}},
+      {"addresses": ["192.0.2.13"], "conditions": {}}
+    ]}
+  ]
+}

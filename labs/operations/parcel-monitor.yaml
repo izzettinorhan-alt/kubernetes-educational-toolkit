@@ -1,0 +1,7 @@
+apiVersion: training.orhan.example/v1alpha1
+kind: ParcelMonitor
+metadata:
+  name: tracking-example
+  namespace: dockline
+spec:
+  replicas: 2

@@ -1,0 +1,12 @@
+# Incident exercise record (fill observed values; no fabricated examples)
+- Environment, context and namespace:
+- Incident identifier, UTC observation window:
+- Expected user operation and impact:
+- Baseline / actual response and timestamps:
+- Deployment and Pod revision, affected instances:
+- Service selector, endpoint state:
+- Log/event excerpts (redacted):
+- Hypotheses, distinguishing observations, rejected explanations:
+- Authorized change, rollback plan:
+- Before/after independent service evidence:
+- Remaining limitations and OPEN gates:

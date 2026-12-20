@@ -1,0 +1,6 @@
+apiVersion: v2
+name: dockline-tracking
+description: Isolated educational workload
+type: application
+version: 0.1.0
+appVersion: "0.03"

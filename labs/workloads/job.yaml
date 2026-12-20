@@ -1,0 +1,15 @@
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: parcel-check
+  namespace: dockline
+spec:
+  backoffLimit: 2
+  template:
+    spec:
+      restartPolicy: Never
+      containers:
+        - name: check
+          image: dockline-lab:v0.03
+          imagePullPolicy: Never
+          command: ["python", "-c", "print('DEMO-001 checked')"]

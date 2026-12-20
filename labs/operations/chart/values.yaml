@@ -1,0 +1,3 @@
+replicaCount: 2
+image: dockline-lab:v0.03
+mode: normal

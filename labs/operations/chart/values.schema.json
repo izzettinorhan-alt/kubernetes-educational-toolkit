@@ -1,0 +1,10 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["replicaCount", "image", "mode"],
+  "properties": {
+    "replicaCount": {"type": "integer", "minimum": 1, "maximum": 6},
+    "image": {"type": "string", "minLength": 1},
+    "mode": {"type": "string", "enum": ["normal", "broken"]}
+  }
+}

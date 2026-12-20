@@ -1,0 +1,30 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: tracking-elastic
+  namespace: dockline
+spec:
+  replicas: 3
+  selector:
+    matchLabels:
+      app: dockline-elastic
+  template:
+    metadata:
+      labels:
+        app: dockline-elastic
+    spec:
+      containers:
+        - name: tracking
+          image: dockline-lab:v0.03
+          imagePullPolicy: Never
+          resources:
+            requests:
+              cpu: 100m
+              memory: 64Mi
+            limits:
+              cpu: 250m
+              memory: 128Mi
+          readinessProbe:
+            httpGet:
+              path: /ready
+              port: 8080
