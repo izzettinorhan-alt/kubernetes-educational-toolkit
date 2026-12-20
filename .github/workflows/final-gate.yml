@@ -1,0 +1,259 @@
+name: Final educational infrastructure gate
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/final-gate.yml'
+permissions:
+  contents: read
+jobs:
+  lab:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [ha, hpa, csi-demo]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Provision isolated cluster
+        env:
+          SUITE: ${{ matrix.suite }}
+        run: |
+          set -euxo pipefail
+          curl -fsSL https://github.com/kubernetes-sigs/kind/releases/download/v0.33.0/kind-linux-amd64 -o /tmp/kind
+          sudo install -m 0755 /tmp/kind /usr/local/bin/kind
+          cat >/tmp/kind.yaml <<'EOF'
+          kind: Cluster
+          apiVersion: kind.x-k8s.io/v1alpha4
+          nodes:
+          - role: control-plane
+          EOF
+          if [ "$SUITE" = ha ]; then printf '%s\n' '- role: control-plane' '- role: control-plane' '- role: worker' >> /tmp/kind.yaml; fi
+          if [ "$SUITE" = hpa ]; then printf '%s\n' '- role: worker' '- role: worker' >> /tmp/kind.yaml; fi
+          kind create cluster --name oel-final --image kindest/node:v1.34.0 --config /tmp/kind.yaml --wait 240s
+          kubectl wait node --all --for=condition=Ready --timeout=240s
+          kubectl get nodes -o wide
+          docker build --build-arg PYTHON_BASE=python@sha256:d348349087e79cfc52b4a3eda389c62ff9cee8f71f01cafb9e0f4e3e7eb70c14 -t dockline-lab:v0.03 -f toolkit/Dockerfile toolkit
+          kind load docker-image --name oel-final dockline-lab:v0.03
+          kubectl create namespace dockline
+      - name: HA control plane failure and recovery
+        if: matrix.suite == 'ha'
+        run: |
+          set -euxo pipefail
+          test "$(kubectl get nodes -l node-role.kubernetes.io/control-plane --no-headers | wc -l)" -eq 3
+          kubectl apply -f labs/workloads/deployment.yaml -f labs/connectivity/service.yaml
+          kubectl -n dockline rollout status deploy/tracking --timeout=180s
+          kubectl -n dockline create configmap before-failure --from-literal=marker=before
+          leader=$(kubectl -n kube-system get lease kube-controller-manager -o jsonpath='{.spec.holderIdentity}')
+          failed_node=${leader%%_*}
+          test -n "$failed_node"
+          test "$(docker inspect -f '{{.State.Running}}' "$failed_node")" = true
+          echo "Stopping the controller-manager leader: $failed_node"
+          docker stop "$failed_node"
+          test "$(docker inspect -f '{{.State.Running}}' "$failed_node")" = false
+          ok=0
+          for i in $(seq 1 45); do
+            if kubectl --request-timeout=5s -n dockline get configmap before-failure -o jsonpath='{.data.marker}' | grep -qx before; then ok=1; break; fi
+            sleep 2
+          done
+          test "$ok" = 1
+          kubectl --request-timeout=15s -n dockline create configmap during-failure --from-literal=marker=during
+          test "$(kubectl -n dockline get configmap during-failure -o jsonpath='{.data.marker}')" = during
+          newleader=''
+          for i in $(seq 1 45); do
+            newleader=$(kubectl --request-timeout=5s -n kube-system get lease kube-controller-manager -o jsonpath='{.spec.holderIdentity}' || true)
+            if [ -n "$newleader" ] && [ "$newleader" != "$leader" ]; then break; fi
+            sleep 2
+          done
+          test -n "$newleader"
+          test "$newleader" != "$leader"
+          kubectl -n dockline scale deployment tracking --replicas=4
+          kubectl -n dockline rollout status deployment/tracking --timeout=180s
+          test "$(kubectl -n dockline get deploy tracking -o jsonpath='{.status.readyReplicas}')" = 4
+          kubectl apply -f labs/connectivity/client.yaml
+          kubectl -n dockline wait pod/tracking-client --for=condition=Ready --timeout=120s
+          kubectl -n dockline exec tracking-client -- python -c 'import json,urllib.request; assert json.load(urllib.request.urlopen("http://tracking/track",timeout=10))["parcel"]=="DEMO-001"'
+          docker start "$failed_node"
+          kubectl wait node/"$failed_node" --for=condition=Ready --timeout=240s
+          test "$(kubectl -n dockline get configmap during-failure -o jsonpath='{.data.marker}')" = during
+          kubectl get nodes -o wide
+          echo 'PASS: three control planes, leader outage, API read/write, leader change, replacement capacity, HTTP and recovery'
+      - name: Actual HTTP demand and HPA scale up then down
+        if: matrix.suite == 'hpa'
+        run: |
+          set -euxo pipefail
+          kubectl apply -f https://github.com/kubernetes-sigs/metrics-server/releases/download/v0.8.0/components.yaml
+          kubectl -n kube-system patch deploy metrics-server --type=json -p='[{"op":"add","path":"/spec/template/spec/containers/0/args/-","value":"--kubelet-insecure-tls"}]'
+          kubectl -n kube-system rollout status deploy/metrics-server --timeout=180s
+          kubectl apply -f labs/elasticity/resources.yaml -f labs/elasticity/hpa.yaml -f labs/elasticity/pdb.yaml
+          kubectl -n dockline expose deployment tracking-elastic --port=80 --target-port=8080
+          kubectl -n dockline rollout status deploy/tracking-elastic --timeout=180s
+          kubectl -n dockline wait hpa/tracking-elastic --for=condition=ScalingActive --timeout=240s
+          # Original HPA uses 180 s scale-down stabilization; retain it.
+          baseline=0
+          for i in $(seq 1 65); do
+            kubectl -n dockline get hpa
+            if [ "$(kubectl -n dockline get deploy tracking-elastic -o jsonpath='{.status.readyReplicas}')" = 2 ]; then baseline=2; break; fi
+            sleep 5
+          done
+          test "$baseline" = 2
+          cat >/tmp/load.py <<'PY'
+          import json,threading,time,urllib.request
+          from concurrent.futures import ThreadPoolExecutor
+          lock=threading.Lock()
+          counts=[0,0]
+          def request_loop():
+              while True:
+                  try:
+                      with urllib.request.urlopen("http://tracking-elastic/track",timeout=3) as r:
+                          good=r.status==200 and json.load(r)["parcel"]=="DEMO-001"
+                  except Exception:
+                      good=False
+                  with lock:
+                      counts[0 if good else 1]+=1
+          pool=ThreadPoolExecutor(max_workers=16)
+          for i in range(16): pool.submit(request_loop)
+          while True:
+              time.sleep(10)
+              with lock:
+                  print("REQUEST_COUNTS",*counts,flush=True)
+          PY
+          kubectl -n dockline create configmap bounded-load --from-file=load.py=/tmp/load.py
+          cat <<'EOF' | kubectl apply -f -
+          apiVersion: apps/v1
+          kind: Deployment
+          metadata:
+            name: bounded-load
+            namespace: dockline
+          spec:
+            replicas: 4
+            selector:
+              matchLabels:
+                app: bounded-load
+            template:
+              metadata:
+                labels:
+                  app: bounded-load
+              spec:
+                containers:
+                - name: client
+                  image: dockline-lab:v0.03
+                  imagePullPolicy: Never
+                  command: ["python","/load/load.py"]
+                  resources:
+                    requests:
+                      cpu: 100m
+                      memory: 32Mi
+                    limits:
+                      cpu: 500m
+                      memory: 128Mi
+                  volumeMounts:
+                  - name: load
+                    mountPath: /load
+                volumes:
+                - name: load
+                  configMap:
+                    name: bounded-load
+          EOF
+          kubectl -n dockline rollout status deploy/bounded-load --timeout=120s
+          peak=0
+          for i in $(seq 1 48); do
+            kubectl -n dockline get hpa
+            kubectl -n dockline top pods -l app=dockline-elastic || true
+            replicas=$(kubectl -n dockline get deployment tracking-elastic -o jsonpath='{.status.readyReplicas}')
+            if [ "${replicas:-0}" -gt "$baseline" ]; then peak=$replicas; break; fi
+            sleep 5
+          done
+          kubectl -n dockline logs -l app=bounded-load --tail=10 --max-log-requests=4 | tee /tmp/load-evidence
+          awk '/REQUEST_COUNTS/ && $2>0 {ok=1} END {exit !ok}' /tmp/load-evidence
+          kubectl -n dockline delete deployment bounded-load --wait=true
+          test "$peak" -gt "$baseline"
+          test "$peak" -le 6
+          down=0
+          for i in $(seq 1 90); do
+            kubectl -n dockline get hpa
+            if [ "$(kubectl -n dockline get deploy tracking-elastic -o jsonpath='{.status.readyReplicas}')" = "$baseline" ] && [ "$(kubectl -n dockline get deploy tracking-elastic -o jsonpath='{.spec.replicas}')" = "$baseline" ]; then down=1; break; fi
+            sleep 5
+          done
+          test "$down" = 1
+          echo "PASS: actual HTTP requests, HPA ready replicas $baseline -> $peak -> $baseline"
+      - name: CSI demo dynamic provisioning and reattachment
+        if: matrix.suite == 'csi-demo'
+        run: |
+          set -euxo pipefail
+          for crd in volumesnapshotclasses volumesnapshotcontents volumesnapshots; do
+            kubectl apply -f "https://raw.githubusercontent.com/kubernetes-csi/external-snapshotter/v8.2.0/client/config/crd/snapshot.storage.k8s.io_${crd}.yaml"
+          done
+          for file in rbac-snapshot-controller.yaml setup-snapshot-controller.yaml; do
+            kubectl apply -f "https://raw.githubusercontent.com/kubernetes-csi/external-snapshotter/v8.2.0/deploy/kubernetes/snapshot-controller/$file"
+          done
+          git clone --depth 1 --branch v1.15.0 https://github.com/kubernetes-csi/csi-driver-host-path.git /tmp/csi-hostpath
+          cd /tmp/csi-hostpath
+          git rev-parse HEAD
+          deploy=deploy/kubernetes-latest/deploy.sh
+          test -f "$deploy"
+          bash "$deploy"
+          kubectl get csidriver hostpath.csi.k8s.io
+          cat <<'EOF' | kubectl apply -f -
+          apiVersion: storage.k8s.io/v1
+          kind: StorageClass
+          metadata:
+            name: oel-csi-demo
+          provisioner: hostpath.csi.k8s.io
+          reclaimPolicy: Delete
+          volumeBindingMode: Immediate
+          ---
+          apiVersion: v1
+          kind: PersistentVolumeClaim
+          metadata:
+            name: csi-check
+            namespace: dockline
+          spec:
+            storageClassName: oel-csi-demo
+            accessModes: [ReadWriteOnce]
+            resources:
+              requests:
+                storage: 64Mi
+          ---
+          apiVersion: v1
+          kind: Pod
+          metadata:
+            name: csi-writer
+            namespace: dockline
+          spec:
+            containers:
+            - name: writer
+              image: dockline-lab:v0.03
+              imagePullPolicy: Never
+              securityContext:
+                runAsUser: 0
+              command: ["python","-c","import time; time.sleep(1800)"]
+              volumeMounts:
+              - name: data
+                mountPath: /data
+            volumes:
+            - name: data
+              persistentVolumeClaim:
+                claimName: csi-check
+          EOF
+          kubectl -n dockline wait pvc/csi-check --for=jsonpath='{.status.phase}'=Bound --timeout=300s
+          pv=$(kubectl -n dockline get pvc csi-check -o jsonpath='{.spec.volumeName}')
+          test "$(kubectl get pv "$pv" -o jsonpath='{.spec.csi.driver}')" = hostpath.csi.k8s.io
+          kubectl -n dockline wait pod/csi-writer --for=condition=Ready --timeout=300s
+          kubectl -n dockline exec csi-writer -- python -c 'from pathlib import Path; Path("/data/evidence").write_bytes(b"OEL CSI persistence")'
+          sha=$(kubectl -n dockline exec csi-writer -- sha256sum /data/evidence | cut -d' ' -f1)
+          test -n "$sha"
+          kubectl -n dockline get pod csi-writer -o json | python -c 'import json,sys; d=json.load(sys.stdin); print(json.dumps({"apiVersion":"v1","kind":"Pod","metadata":{"name":"csi-reader","namespace":"dockline"},"spec":{k:v for k,v in d["spec"].items() if k in ("containers","volumes","nodeName")}}))' > /tmp/reader.json
+          kubectl -n dockline delete pod csi-writer --wait=true
+          kubectl apply -f /tmp/reader.json
+          kubectl -n dockline wait pod/csi-reader --for=condition=Ready --timeout=240s
+          test "$(kubectl -n dockline exec csi-reader -- sha256sum /data/evidence | cut -d' ' -f1)" = "$sha"
+          kubectl -n dockline get pvc csi-check
+          echo "PASS: demo CSI dynamic provision and new-Pod persistent bytes SHA-256 $sha"
+      - name: Diagnostic evidence and cleanup
+        if: always()
+        run: |
+          kubectl get nodes,pods -A -o wide || true
+          kubectl -n dockline get events --sort-by=.lastTimestamp || true
+          kind delete cluster --name oel-final
