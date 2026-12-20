@@ -1,0 +1,54 @@
+name: Import verified educational source and test
+on:
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  import-and-test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify release ZIP and import source files
+        run: |
+          python3 - <<'PY'
+          import hashlib, pathlib, stat, zipfile
+          archive = pathlib.Path('OEL_Kubernetes_Educational_Toolkit_v0.1.0.zip')
+          assert hashlib.sha256(archive.read_bytes()).hexdigest() == 'e11149ef15890e04b4ee3fb903db22bc460e8cac3f975ebe77d8f7e77291697a'
+          count = 0
+          with zipfile.ZipFile(archive) as z:
+              assert z.testzip() is None
+              for item in z.infolist():
+                  if item.is_dir():
+                      continue
+                  p = pathlib.PurePosixPath(item.filename)
+                  assert not p.is_absolute() and '..' not in p.parts
+                  assert not stat.S_ISLNK(item.external_attr >> 16)
+                  parts = p.parts
+                  if parts[0] not in ('toolkit', 'labs') and len(parts) > 1:
+                      parts = parts[1:]
+                  if parts[0] not in ('toolkit', 'labs'):
+                      continue
+                  dest = pathlib.Path(*parts)
+                  data = z.read(item)
+                  if dest.exists():
+                      assert dest.read_bytes() == data, str(dest)
+                  else:
+                      dest.parent.mkdir(parents=True, exist_ok=True)
+                      dest.write_bytes(data)
+                  count += 1
+          assert count == 66, count
+          print(f'Imported and verified {count} source files')
+          PY
+      - name: Run educational unit and local integration tests
+        working-directory: toolkit
+        run: python3 -m unittest -v
+      - name: Publish verified source tree
+        run: |
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add -- toolkit labs
+          if ! git diff --cached --quiet; then
+            git commit -m 'Import verified v0.1.0 toolkit, tests and lab source tree'
+            git push origin HEAD:main
+          fi
