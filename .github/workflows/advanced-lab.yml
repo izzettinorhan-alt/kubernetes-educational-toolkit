@@ -56,6 +56,13 @@ jobs:
           kubectl -n dockline rollout status deploy/tracking --timeout=180s
           kubectl create --dry-run=client -f labs/connectivity/client.yaml -o json | python3 -c 'import json,sys; d=json.load(sys.stdin); d["spec"]["nodeName"]="book54-worker2"; print(json.dumps(d))' | kubectl apply -f -
           kubectl -n dockline wait pod/tracking-client --for=condition=Ready --timeout=180s
+          kubectl -n kube-system rollout status deployment/coredns --timeout=120s
+          dns_ready=0
+          for attempt in $(seq 1 15); do
+            if kubectl -n dockline exec tracking-client -- python -c 'import socket; print(socket.gethostbyname("tracking"))'; then dns_ready=1; break; fi
+            sleep 2
+          done
+          test "$dns_ready" = 1
           kubectl -n dockline exec tracking-client -- python -c 'import urllib.request,json; assert json.load(urllib.request.urlopen("http://tracking/track",timeout=5))["parcel"]=="DEMO-001"'
           kubectl -n dockline get pods -o wide
           target=$(kubectl -n dockline get pod -l app=dockline-tracking --field-selector spec.nodeName=book54-worker -o json | python3 -c 'import json,sys; print(next(p["status"]["podIP"] for p in json.load(sys.stdin)["items"] if not p["metadata"].get("deletionTimestamp") and p["status"]["phase"]=="Running"))')
